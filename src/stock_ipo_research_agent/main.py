@@ -2,6 +2,8 @@
 import time
 from datetime import date
 from pathlib import Path
+import os
+from stock_ipo_research_agent.cloud import save_figures, upload_outputs
 
 from pydantic import BaseModel
 
@@ -106,6 +108,9 @@ class ResearchFlow(Flow[ResearchState]):
                 "company", self.state.company
             )
             self.state.mode = normalise_mode(crewai_trigger_payload.get("mode"))
+        if os.getenv("CLOUD_RUN_JOB"):  # set automatically inside a Cloud Run job
+            self.state.company = os.getenv("COMPANY", self.state.company)
+            self.state.mode = normalise_mode(os.getenv("MODE", self.state.mode))
         print(f"Company: {self.state.company} | Mode: {self.state.mode}")
 
     @router(prepare_request)
@@ -165,6 +170,15 @@ class ResearchFlow(Flow[ResearchState]):
                 "try a more specific name."
             )
 
+        if os.getenv("CLOUD_RUN_JOB"):
+            symbol = os.getenv("COMPANY_SYMBOL", "").strip().upper()
+            for candidate in candidates:
+                if symbol and (candidate.nse_symbol or "").upper() == symbol:
+                    self.state.identity = candidate
+                    set_company(candidate)
+                    return
+            raise SystemExit("Set COMPANY_SYMBOL to one of the NSE symbols listed above.")
+
         while True:
             choice = input(f"\nChoose 1-{len(candidates)}, or q to quit: ").strip().lower()
             if choice == "q":
@@ -196,6 +210,7 @@ class ResearchFlow(Flow[ResearchState]):
         report_url = choice.report_url if choice else None
         facts, facts_notes = find_facts(client, e, report_url, extract=extract_pl_facts)
         facts_problem = " ".join(facts_notes) or None
+        save_figures(e, facts)
 
         # The writer runs only when code extracted figures. Its numbers are checked.
         summary: str | None = None
@@ -260,6 +275,7 @@ class ResearchFlow(Flow[ResearchState]):
         output_dir.mkdir(exist_ok=True)
         path = output_dir / "report.md"
         path.write_text(self.state.report, encoding="utf-8")
+        upload_outputs()
         print(f"Report saved to {path}")
         return self.state.report
 
